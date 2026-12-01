@@ -1,6 +1,6 @@
 //! `heavy-cmd` as a process: its command lines, the view on a terminal (Linux), exits, nesting, a signal
 //! while waiting, a test build's refused update, and the smoke test: two commands in a temp home, the
-//! second waiting out the 10 s gap, and `logs` showing both.
+//! second starting at once after the first, and `logs` showing both.
 
 mod common;
 
@@ -90,7 +90,7 @@ fn bare_on_a_terminal_it_draws_the_view_until_a_signal_then_gives_the_screen_bac
 
 #[test]
 fn runs_the_command_in_the_foreground_its_output_its_exit_one_argument_is_a_shell_line() {
-    // Each in a home of its own: a second start in one home waits out the gap.
+    // Each in a home of its own, so the runs share no state.
     let home = |name: &str| TempDir::new(&format!("heavy-cmd-cli-{name}"));
     let shell = line("echo out; echo err >&2; exit 3", "echo out& echo err 1>&2& exit 3");
     let out = cli(home("a").path(), &["--", &shell], &[]);
@@ -161,20 +161,17 @@ fn a_build_that_is_not_a_release_s_never_updates() {
 }
 
 #[test]
-fn smoke_a_second_command_waits_out_the_gap_after_the_first_and_logs_shows_both() {
+fn smoke_two_commands_run_one_after_the_other_and_logs_shows_both() {
     let dir = TempDir::new("heavy-cmd-cli");
     let first = cli(dir.path(), &["--", "echo first"], &[]);
     assert_eq!((first.status.code(), text(&first.stderr)), (Some(0), String::new()));
     let before = Instant::now();
     let second = cli(dir.path(), &["--", "echo second"], &[]);
-    assert!(before.elapsed().as_millis() >= 8_000);
-    assert_eq!(second.status.code(), Some(0));
-    assert!(text(&second.stderr).starts_with("heavy-cmd: every heavy slot is busy: 0 running"));
+    assert!(before.elapsed().as_millis() < 8_000);
+    assert_eq!((second.status.code(), text(&second.stderr)), (Some(0), String::new()));
     let out = text(&cli(dir.path(), &["logs"], &[]).stdout);
     let lines: Vec<&str> = out.trim_end().lines().collect();
     assert_eq!(lines.len(), 2, "{out}");
-    let waited = lines[0].split("  waited ").nth(1).and_then(|rest| rest.split('s').next()).and_then(|s| s.parse::<u32>().ok());
-    assert!(lines[0].contains("  echo second  exit 0  waited ") && lines[0].ends_with("  ran 0s"), "{}", lines[0]);
-    assert!(waited.is_some_and(|s| (8..20).contains(&s)), "{}", lines[0]);
+    assert!(lines[0].ends_with("  echo second  exit 0  waited 0s  ran 0s"), "{}", lines[0]);
     assert!(lines[1].ends_with("  echo first  exit 0  waited 0s  ran 0s"), "{}", lines[1]);
 }

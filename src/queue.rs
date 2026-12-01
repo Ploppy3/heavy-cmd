@@ -10,7 +10,7 @@ use std::time::Duration;
 /// The least time between two heavy starts on the machine: long enough for the last one to show in the CPU usage.
 const START_GAP_MS: i64 = 10_000;
 
-/// The CPU usage, in %, a start waits to be under while others run.
+/// The CPU usage, in %, under which a start with none running needs no gap; while others run, it must also be under.
 pub const CPU_TARGET: u32 = 60;
 
 /// How long a command waits to start before it gives up with 75.
@@ -99,9 +99,9 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 ";
 
 /// The machine's heavy commands, in one SQLite file, heavy.db: each joins as a waiter and starts, oldest
-/// first, once the last start was 10 seconds ago and, while others run, the CPU usage over the last 10
-/// seconds is under its target. A command belongs to the heavy-cmd process that runs it, so it stops
-/// counting when that process ends, however it ends.
+/// first, at once when nothing runs and the CPU has room, else once the last start was 10 seconds ago and,
+/// while others run, the CPU usage over the last 10 seconds is under its target. A command belongs to the
+/// heavy-cmd process that runs it, so it stops counting when that process ends, however it ends.
 pub struct Heavy {
     db: Connection,
     ports: HeavyPorts,
@@ -158,24 +158,32 @@ impl Heavy {
         Ok(())
     }
 
-    /// Starts waiter `id` when it is the oldest and both the gap and the CPU allow; whether it did.
+    /// Starts waiter `id` when it is the oldest and the machine has room; whether it did.
     fn decide(&self, id: i64, target: u32, now: i64, times: CpuTimes) -> Result<bool> {
         let rows = self.live(true)?;
         let cpu = cpu::measure(&self.db, now, times)?;
         if rows.iter().find(|row| row.started_at.is_none()).is_none_or(|oldest| oldest.id != id) {
             return Ok(false);
         }
-        if let Some(last) = self.last_start()? {
-            if last > now {
-                // A clock set back starts the gap again from now, rather than skipping it or waiting for the old time.
-                self.set_last_start(now)?;
-                return Ok(false);
-            }
-            if now - last < START_GAP_MS {
-                return Ok(false);
-            }
+        let last = self.last_start()?;
+        if let Some(last) = last
+            && last > now
+        {
+            // A clock set back starts the gap again from now, rather than skipping it or waiting for the old time.
+            self.set_last_start(now)?;
+            return Ok(false);
         }
-        if rows.iter().any(|row| row.started_at.is_some()) && cpu.is_none_or(|cpu| cpu >= f64::from(target)) {
+        let running = rows.iter().any(|row| row.started_at.is_some());
+        let cap = f64::from(target);
+        if running && cpu.is_none_or(|cpu| cpu >= cap) {
+            return Ok(false);
+        }
+        // With nothing running, the oldest waiter starts at once unless a reading says the machine is busy.
+        let at_once = !running && cpu.is_none_or(|cpu| cpu < cap);
+        if !at_once
+            && let Some(last) = last
+            && now - last < START_GAP_MS
+        {
             return Ok(false);
         }
         self.db.execute("UPDATE heavy SET started_at = ?1 WHERE id = ?2", params![now, id])?;

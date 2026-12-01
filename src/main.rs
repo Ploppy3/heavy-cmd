@@ -15,9 +15,10 @@ const USAGE: &str = concat!(
   heavy-cmd
       on a terminal, the queue live until Ctrl+C: the commands running, the next ones and the last 10 runs
   heavy-cmd -- <command>...
-      run it once it is the machine's oldest waiter, 10s after the last start and, while others run,
-      with the CPU over the last 10s under 60%; one argument runs through sh -c (cmd.exe /c on
-      Windows); exits with the command's code, or 75 when it could not start within 900s
+      run it once it is the machine's oldest waiter: at once when nothing runs and the CPU over the
+      last 10s is unmeasured or under 60%, else 10s after the last start and, while others run, under
+      60%; one argument runs through sh -c (cmd.exe /c on Windows); exits with the command's code, or
+      75 when it could not start within 900s
   heavy-cmd logs
       the last 50 runs of the last 30 days, the last ended first
   heavy-cmd update

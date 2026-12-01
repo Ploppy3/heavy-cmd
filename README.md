@@ -59,8 +59,8 @@ It waits for its turn, then runs the command in the foreground: stdin, stdout an
 A command starts when:
 
 - it is the oldest waiter on the machine (one FIFO queue);
-- the last start was at least 10 seconds ago, long enough for it to show in the CPU usage;
-- and, while other heavy commands run, the whole machine's CPU usage over the last 10 seconds is under 60 %. With none running, the gap alone lets it in, whatever the CPU.
+- while another heavy command runs, the last start was at least 10 seconds ago, long enough for it to show in the CPU usage, and the whole machine's CPU usage over the last 10 seconds is under 60 %;
+- with none running, it starts at once when that usage is unmeasured or under 60 %; a reading at 60 % or more falls back to the 10 seconds since the last start.
 
 It checks every 2 seconds, and gives up with exit `75` when it could not start within 900 seconds.
 

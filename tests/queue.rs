@@ -76,23 +76,34 @@ fn a_cpu_usage_not_measured_yet_counts_as_over_the_target_while_one_runs() {
 }
 
 #[test]
-fn ten_seconds_pass_between_two_starts_whatever_the_cpu_and_whether_the_first_still_runs() {
+fn ten_seconds_pass_between_two_starts_while_the_first_still_runs() {
     let world = World::new();
     let h = world.heavy();
     let first = world.claim(&h, 101, |_| {}).unwrap();
     world.advance(9_999);
     busy(world.claim(&h, 102, |_| {}));
-    h.release(first).unwrap();
-    busy(world.claim(&h, 102, |_| {}));
     world.advance(1);
     world.claim(&h, 102, |_| {}).unwrap();
+    h.release(first).unwrap();
+}
+
+#[test]
+fn with_none_running_the_oldest_waiter_starts_at_once_when_the_cpu_has_room() {
+    let world = World::new();
+    let h = world.heavy();
+    let first = world.claim(&h, 101, |_| {}).unwrap();
+    h.release(first).unwrap();
+    // The last start was just now, but no reading says the machine is busy.
+    world.claim(&h, 102, |_| {}).unwrap();
+    assert_eq!(pids(&h.status().unwrap()).0, [102]);
 }
 
 #[test]
 fn a_clock_set_back_starts_the_gap_again_from_then_without_skipping_it() {
     let world = World::new();
     let h = world.heavy();
-    h.release(world.claim(&h, 101, |_| {}).unwrap()).unwrap();
+    // Held by 101, so the gap still spaces 102 behind it.
+    world.claim(&h, 101, |_| {}).unwrap();
     world.advance(-60_000);
     busy(world.claim(&h, 102, |_| {}));
     world.advance(9_999);
@@ -102,19 +113,35 @@ fn a_clock_set_back_starts_the_gap_again_from_then_without_skipping_it() {
 }
 
 #[test]
-fn with_none_running_the_oldest_waiter_starts_once_the_gap_has_passed_even_at_100_cpu() {
+fn with_none_running_a_measured_cpu_under_the_target_starts_the_oldest_waiter_at_once() {
+    let world = World::new();
+    let h = world.heavy();
+    world.set_cpu(30.0);
+    h.sample().unwrap();
+    world.advance(5_000);
+    let first = world.claim(&h, 101, |_| {}).unwrap();
+    h.release(first).unwrap();
+    world.advance(5_000); // the sample is 10s old: 30%
+    world.claim(&h, 102, |_| {}).unwrap();
+    assert_eq!(pids(&h.status().unwrap()).0, [102]);
+}
+
+#[test]
+fn with_none_running_a_measured_cpu_over_the_target_still_waits_out_the_gap() {
     let world = World::new();
     let h = world.heavy();
     world.set_cpu(100.0);
-    h.release(world.claim(&h, 101, |_| {}).unwrap()).unwrap();
-    std::thread::scope(|s| {
-        let waiting = s.spawn(|| world.claim(&world.heavy(), 102, |o| o.wait_sec = 60));
-        tick();
-        assert_eq!(pids(&h.status().unwrap()).1, [102]);
-        world.advance(10_000);
-        waiting.join().unwrap().unwrap();
-        assert_eq!(pids(&h.status().unwrap()).0, [102]);
-    });
+    h.sample().unwrap();
+    world.advance(5_000);
+    let first = world.claim(&h, 101, |_| {}).unwrap();
+    h.release(first).unwrap();
+    world.advance(5_000); // the sample is 10s old: 100%
+    busy(world.claim(&h, 102, |_| {}));
+    world.advance(4_999);
+    busy(world.claim(&h, 102, |_| {}));
+    world.advance(1);
+    world.claim(&h, 102, |_| {}).unwrap();
+    assert_eq!(pids(&h.status().unwrap()).0, [102]);
 }
 
 #[test]
@@ -142,7 +169,8 @@ fn two_waiters_in_two_processes_never_start_within_the_same_gap_and_the_oldest_s
 fn a_waiter_whose_process_died_no_longer_holds_the_queue() {
     let world = World::new();
     let h = world.heavy();
-    h.release(world.claim(&h, 101, |_| {}).unwrap()).unwrap();
+    // Held by 101, so 102 and 103 wait behind it.
+    world.claim(&h, 101, |_| {}).unwrap();
     std::thread::scope(|s| {
         let dead = s.spawn(|| world.claim(&world.heavy(), 102, |o| o.wait_sec = 15));
         tick();
@@ -150,7 +178,7 @@ fn a_waiter_whose_process_died_no_longer_holds_the_queue() {
         world.kill(102);
         world.advance(10_000);
         next.join().unwrap().unwrap();
-        assert_eq!(pids(&h.status().unwrap()).0, [103]);
+        assert_eq!(pids(&h.status().unwrap()).0, [101, 103]);
         world.advance(10_000);
         busy(dead.join().unwrap());
     });
